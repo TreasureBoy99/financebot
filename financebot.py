@@ -204,90 +204,110 @@ def summarize(text):
 
 # 发送 Discord 推送
 def send_to_discord(title, content):
-    # 将内容分割成多个部分，每个部分不超过 4000 字符
-    def split_content(content, max_length=4000):
-        parts = []
-        current_part = ""
+    # 提取摘要内容（前1500字符，包含分析部分）
+    def extract_summary(content):
+        # 找到分析总结部分
+        lines = content.split('\n')
+        summary_lines = []
+        in_analysis = False
         
-        # 按段落分割，尽量保持段落完整性
-        paragraphs = content.split('\n\n')
+        for line in lines:
+            if '今日分析总结：' in line:
+                in_analysis = True
+                summary_lines.append(line)
+            elif in_analysis and line.strip() and not line.startswith('## '):
+                summary_lines.append(line)
+            elif in_analysis and line.startswith('## '):
+                break
         
-        for paragraph in paragraphs:
-            if len(current_part) + len(paragraph) + 2 <= max_length:
-                current_part += paragraph + '\n\n'
-            else:
-                if current_part:
-                    parts.append(current_part.strip())
-                current_part = paragraph + '\n\n'
+        summary = '\n'.join(summary_lines)
+        # 限制摘要长度
+        if len(summary) > 1500:
+            summary = summary[:1500] + '...'
+        return summary
+    
+    # 提取新闻类别和链接
+    def extract_news_links(content):
+        links = []
+        lines = content.split('\n')
+        current_category = None
         
-        if current_part:
-            parts.append(current_part.strip())
+        for line in lines:
+            if line.startswith('## '):
+                current_category = line[3:].strip()
+            elif current_category and line.startswith('- ['):
+                # 提取链接
+                if '](' in line:
+                    link_part = line.split('](')[1]
+                    if ')' in link_part:
+                        link = link_part.split(')')[0]
+                        links.append((current_category, link))
         
-        return parts
-    
-    # 分割内容
-    content_parts = split_content(content)
-    
-    # 构建多个 embed 卡片
-    embeds = []
-    for i, part in enumerate(content_parts):
-        embed = {
-            "description": part,
-            "color": 65280  # 使用十进制颜色值
-        }
-        # 为第一个卡片添加标题信息
-        if i == 0:
-            embed["title"] = title
-        embeds.append(embed)
-    
-    # 限制 embed 数量不超过 10 个（Discord 限制）
-    if len(embeds) > 10:
-        embeds = embeds[:10]
-        print("⚠️ 内容过长，已限制为 10 个卡片")
-    
-    # 构建 Discord webhook 负载
-    data = {
-        "content": f"**{title}**"
-    }
-    
-    if embeds:
-        data["embeds"] = embeds
-    else:
-        data["content"] += f"\n\n{content}"
+        # 去重并限制数量
+        unique_links = []
+        seen_links = set()
+        for category, link in links:
+            if link not in seen_links:
+                seen_links.add(link)
+                unique_links.append((category, link))
+                if len(unique_links) >= 10:
+                    break
+        
+        return unique_links
     
     try:
+        # 提取摘要
+        summary = extract_summary(content)
+        
+        # 提取新闻链接
+        news_links = extract_news_links(content)
+        
+        # 构建推送内容
+        push_content = f"**{title}**\n\n"
+        push_content += "📊 **今日财经分析摘要**\n"
+        push_content += summary + "\n\n"
+        
+        if news_links:
+            push_content += "🔗 **重要新闻链接**\n"
+            for category, link in news_links[:5]:  # 只显示前5个链接
+                push_content += f"- [{category}]({link})\n"
+            
+            if len(news_links) > 5:
+                push_content += f"... 等共 {len(news_links)} 个新闻链接\n"
+        
+        # 确保内容长度不超过 2000 字符
+        if len(push_content) > 1900:
+            # 优先保留分析摘要，截断链接部分
+            parts = push_content.split('🔗 **重要新闻链接**\n')
+            if len(parts) == 2:
+                push_content = parts[0][:1800] + '...\n\n' + '🔗 **重要新闻链接**\n... 内容过长，部分链接已省略'
+            else:
+                push_content = push_content[:1900] + '...'
+        
+        # 构建 Discord webhook 负载
+        data = {
+            "content": push_content
+        }
+        
+        # 发送推送
         response = requests.post(discord_webhook_url, json=data, timeout=10)
         if response.ok:
-            print(f"✅ Discord 推送成功，共 {len(embeds)} 个卡片")
+            print("✅ Discord 摘要推送成功")
         else:
             print(f"❌ Discord 推送失败: {response.status_code} - {response.text}")
             
-            # 如果 embeds 失败，尝试只发送文本内容
-            if "embeds" in response.text:
-                print("🔄 尝试只发送文本内容...")
-                # 分割文本内容，每个消息不超过 2000 字符
-                text_parts = []
-                current_part = f"**{title}**\n\n"
-                
-                for part in content_parts:
-                    if len(current_part) + len(part) + 2 <= 1900:
-                        current_part += part + '\n\n'
-                    else:
-                        if current_part:
-                            text_parts.append(current_part.strip())
-                        current_part = part + '\n\n'
-                
-                if current_part:
-                    text_parts.append(current_part.strip())
-                
-                # 发送多个文本消息
-                for i, text_part in enumerate(text_parts):
-                    data_simple = {"content": text_part}
-                    response_simple = requests.post(discord_webhook_url, json=data_simple, timeout=10)
-                    if response_simple.ok:
-                        print(f"✅ Discord 文本推送成功 ({i+1}/{len(text_parts)})")
-                    else:
-                        print(f"❌ Discord 文本推送失败 ({i+1}/{len(text_parts)}): {response_simple.status_code} - {response_simple.text}")
+            # 尝试极简版本
+            print("🔄 尝试发送极简版本...")
+            minimal_content = f"**{title}**\n\n📊 **财经分析摘要**\n{summary[:1000]}..."
+            if len(minimal_content) > 1900:
+                minimal_content = minimal_content[:1900] + '...'
+            
+            data_minimal = {"content": minimal_content}
+            response_minimal = requests.post(discord_webhook_url, json=data_minimal, timeout=10)
+            if response_minimal.ok:
+                print("✅ Discord 极简版本推送成功")
+            else:
+                print(f"❌ Discord 极简版本推送失败: {response_minimal.status_code} - {response_minimal.text}")
     except Exception as e:
         print(f"❌ Discord 推送异常: {e}")
 
