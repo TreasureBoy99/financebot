@@ -7,3 +7,4 @@ lxml_html_clean
 pyyaml
 python-dotenv
 google-generativeai
+beautifulsoup4

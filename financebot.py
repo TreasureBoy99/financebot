@@ -65,7 +65,27 @@ def today_date():
 def fetch_article_text(url):
     try:
         print(f"📰 正在爬取文章内容: {url}")
+        
+        # 优化 Article 配置，添加更真实的请求头
         article = Article(url)
+        article.config.browser_user_agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        article.config.request_timeout = 15
+        
+        # 添加更多请求头
+        article.config.headers = {
+            'User-Agent': article.config.browser_user_agent,
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.8,en-US;q=0.5,en;q=0.3',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1',
+            'Cache-Control': 'max-age=0'
+        }
+        
+        # 添加随机延迟，避免请求过快
+        import random
+        time.sleep(random.uniform(1, 3))
+        
         article.download()
         article.parse()
         text = article.text[:1500]  # 限制长度，防止超出 API 输入限制
@@ -73,7 +93,30 @@ def fetch_article_text(url):
             print(f"⚠️ 文章内容为空: {url}")
         return text
     except Exception as e:
-        print(f"❌ 文章爬取失败: {url}，错误: {e}")
+        # 详细记录错误类型
+        error_type = type(e).__name__
+        if "403" in str(e):
+            print(f"❌ 文章爬取被拒绝: {url}，错误: {error_type}")
+            # 尝试使用简化的方法获取内容
+            try:
+                import requests
+                headers = {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                }
+                response = requests.get(url, headers=headers, timeout=10)
+                if response.status_code == 200:
+                    from bs4 import BeautifulSoup
+                    soup = BeautifulSoup(response.text, 'html.parser')
+                    # 尝试提取主要内容
+                    paragraphs = soup.find_all('p')
+                    content = ' '.join([p.text for p in paragraphs])
+                    if content:
+                        print(f"🔄 使用备用方法获取文章内容成功: {url}")
+                        return content[:1500]
+            except Exception as e2:
+                print(f"❌ 备用方法也失败: {url}，错误: {e2}")
+        else:
+            print(f"❌ 文章爬取失败: {url}，错误: {e}")
         return "（未能获取文章正文）"
 
 # 添加 User-Agent 头
@@ -161,20 +204,92 @@ def summarize(text):
 
 # 发送 Discord 推送
 def send_to_discord(title, content):
+    # 将内容分割成多个部分，每个部分不超过 4000 字符
+    def split_content(content, max_length=4000):
+        parts = []
+        current_part = ""
+        
+        # 按段落分割，尽量保持段落完整性
+        paragraphs = content.split('\n\n')
+        
+        for paragraph in paragraphs:
+            if len(current_part) + len(paragraph) + 2 <= max_length:
+                current_part += paragraph + '\n\n'
+            else:
+                if current_part:
+                    parts.append(current_part.strip())
+                current_part = paragraph + '\n\n'
+        
+        if current_part:
+            parts.append(current_part.strip())
+        
+        return parts
+    
+    # 分割内容
+    content_parts = split_content(content)
+    
+    # 构建多个 embed 卡片
+    embeds = []
+    for i, part in enumerate(content_parts):
+        embed = {
+            "description": part,
+            "color": 65280  # 使用十进制颜色值
+        }
+        # 为第一个卡片添加标题信息
+        if i == 0:
+            embed["title"] = title
+        embeds.append(embed)
+    
+    # 限制 embed 数量不超过 10 个（Discord 限制）
+    if len(embeds) > 10:
+        embeds = embeds[:10]
+        print("⚠️ 内容过长，已限制为 10 个卡片")
+    
+    # 构建 Discord webhook 负载
     data = {
-        "content": f"**{title}**",
-        "embeds": [
-            {
-                "description": content,
-                "color": 0x00ff00
-            }
-        ]
+        "content": f"**{title}**"
     }
-    response = requests.post(discord_webhook_url, json=data, timeout=10)
-    if response.ok:
-        print("✅ Discord 推送成功")
+    
+    if embeds:
+        data["embeds"] = embeds
     else:
-        print(f"❌ Discord 推送失败: {response.text}")
+        data["content"] += f"\n\n{content}"
+    
+    try:
+        response = requests.post(discord_webhook_url, json=data, timeout=10)
+        if response.ok:
+            print(f"✅ Discord 推送成功，共 {len(embeds)} 个卡片")
+        else:
+            print(f"❌ Discord 推送失败: {response.status_code} - {response.text}")
+            
+            # 如果 embeds 失败，尝试只发送文本内容
+            if "embeds" in response.text:
+                print("🔄 尝试只发送文本内容...")
+                # 分割文本内容，每个消息不超过 2000 字符
+                text_parts = []
+                current_part = f"**{title}**\n\n"
+                
+                for part in content_parts:
+                    if len(current_part) + len(part) + 2 <= 1900:
+                        current_part += part + '\n\n'
+                    else:
+                        if current_part:
+                            text_parts.append(current_part.strip())
+                        current_part = part + '\n\n'
+                
+                if current_part:
+                    text_parts.append(current_part.strip())
+                
+                # 发送多个文本消息
+                for i, text_part in enumerate(text_parts):
+                    data_simple = {"content": text_part}
+                    response_simple = requests.post(discord_webhook_url, json=data_simple, timeout=10)
+                    if response_simple.ok:
+                        print(f"✅ Discord 文本推送成功 ({i+1}/{len(text_parts)})")
+                    else:
+                        print(f"❌ Discord 文本推送失败 ({i+1}/{len(text_parts)}): {response_simple.status_code} - {response_simple.text}")
+    except Exception as e:
+        print(f"❌ Discord 推送异常: {e}")
 
 
 if __name__ == "__main__":
